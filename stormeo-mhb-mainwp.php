@@ -3,7 +3,7 @@
  * Plugin Name:       STORMEO – Must-Have Backup pro MainWP
  * Plugin URI:        https://github.com/koonda/stormeo-mhb-mainwp
  * Description:       Zapisuje plné zálohy z Must-Have Backup do MainWP Child Reports, takže se počítají v MainWP Pro Reports (tokeny [backup.created.*]).
- * Version:           1.0.0
+ * Version:           1.0.1
  * Requires at least: 6.0
  * Requires PHP:      7.4
  * Author:            STORMEO
@@ -15,7 +15,7 @@
  * - Must-Have Backup po vytvoření plné zálohy vyšle akci `mhbackup/snapshot_created( $snapshot_id, $manifest )`.
  * - MainWP Child Reports poslouchá obecnou akci `mainwp_backup( $destination, $message, $size, $status, $type )`
  *   (konektor `mainwp_backups`, kontext `backups`, loguje i z WP-Cronu) a Pro Reports z ní počítá zálohy.
- * - Plugin jen překládá jedno na druhé. Na vnitřní soubory Must-Have Backup nesahá, z nastavení čte jen názvy cílů.
+ * - Plugin jen překládá jedno na druhé a doplní čas zálohy (`backup_time`), bez kterého konektor záznam zahodí. Na vnitřní soubory Must-Have Backup nesahá, z nastavení čte jen názvy cílů.
  *
  * Omezení: akce se vyšle po vytvoření zálohy, ne po nahrání na vzdálené úložiště (Must-Have Backup na to hook nemá).
  * Selhání nahrání hlásí Must-Have Backup e-mailem. Průběžné (inkrementální) zálohy se do reportu nezapisují.
@@ -115,14 +115,55 @@ function stormeo_mhb_mainwp_on_snapshot( $snapshot_id = '', $manifest = array() 
 		}
 		$record = wp_parse_args( $record, array( 'destination' => '', 'message' => '', 'size' => '', 'status' => 'finished', 'type' => 'full' ) );
 
-		do_action(
-			'mainwp_backup',
-			(string) $record['destination'],
-			(string) $record['message'],
-			(string) $record['size'],
-			(string) $record['status'],
-			(string) $record['type']
-		);
+		// Čas zálohy: z manifestu, když je věrohodný, jinak teď.
+		$backup_time = time();
+		if ( isset( $manifest['created_at'] ) && is_numeric( $manifest['created_at'] ) ) {
+			$created = (int) $manifest['created_at'];
+			if ( $created > $backup_time - 2 * DAY_IN_SECONDS && $created <= $backup_time + 60 ) {
+				$backup_time = $created;
+			}
+		}
+
+		// Child Reports (konektor mainwp_backups) záznam bez `backup_time` tiše zahodí, akce `mainwp_backup`
+		// ho ale nepředává. Doplníme ho přes filtr konektoru, jen pro tento jeden záznam.
+		$inject_time = function ( $data ) use ( $backup_time ) {
+			if ( is_array( $data ) && isset( $data['connector'], $data['action'] ) && 'mainwp_backups' === $data['connector'] && 'mainwp_backup' === $data['action'] ) {
+				if ( ! is_array( $data['args'] ) ) {
+					$data['args'] = array();
+				}
+				$data['args']['backup_time'] = $backup_time;
+			}
+			return $data;
+		};
+		$inserted     = false;
+		$watch_insert = function ( $record_id, $record_arr = array() ) use ( &$inserted ) {
+			if ( is_array( $record_arr ) && isset( $record_arr['connector'], $record_arr['action'] ) && 'mainwp_backups' === $record_arr['connector'] && 'mainwp_backup' === $record_arr['action'] ) {
+				$inserted = true;
+			}
+		};
+		add_filter( 'wp_mainwp_stream_log_data', $inject_time, 10 );
+		add_action( 'wp_mainwp_stream_record_inserted', $watch_insert, 10, 2 );
+
+		try {
+			do_action(
+				'mainwp_backup',
+				(string) $record['destination'],
+				(string) $record['message'],
+				(string) $record['size'],
+				(string) $record['status'],
+				(string) $record['type']
+			);
+		} finally {
+			remove_filter( 'wp_mainwp_stream_log_data', $inject_time, 10 );
+			remove_action( 'wp_mainwp_stream_record_inserted', $watch_insert, 10 );
+		}
+
+		if ( ! $inserted ) {
+			if ( defined( 'WP_DEBUG_LOG' ) && WP_DEBUG_LOG ) {
+				error_log( 'stormeo-mhb-mainwp: MainWP Child Reports záznam neuložil (snímek ' . $snapshot_id . ').' ); // phpcs:ignore WordPress.PHP.DevelopmentFunctions.error_log_error_log
+			}
+			return;
+		}
 
 		if ( '' !== $snapshot_id ) {
 			$seen[] = $snapshot_id;

@@ -6,6 +6,7 @@ Most mezi **Must-Have Backup** a **MainWP Pro Reports**. MainWP zná zálohy jen
 
 - Must-Have Backup po vytvoření plné zálohy vyšle akci `mhbackup/snapshot_created( $snapshot_id, $manifest )`.
 - Plugin ji přeloží na obecnou akci `mainwp_backup( $destination, $message, $size, $status, $type )`, kterou poslouchá konektor `mainwp_backups` v MainWP Child Reports (loguje i z WP-Cronu).
+- Konektor v Child Reports záznam bez `backup_time` tiše zahodí a akce `mainwp_backup` ho nepředává. Plugin ho proto na dobu svého zápisu doplní filtrem `wp_mainwp_stream_log_data` a podle `wp_mainwp_stream_record_inserted` ověří, že se záznam opravdu uložil.
 - Zapisují se jen **úspěšné plné zálohy**, každá jen jednou. Pro Reports počítá každý záznam bez ohledu na stav, proto se selhání nezapisují.
 - Cíl v reportu = názvy zapnutých úložišť z nastavení Must-Have Backup (např. „Google Drive“).
 
